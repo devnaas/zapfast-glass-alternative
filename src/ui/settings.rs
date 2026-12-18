@@ -1222,27 +1222,74 @@ fn theme_picker(ui: &mut egui::Ui, app: &mut App) {
 /// The website's page on writing a theme.
 const THEMES_GUIDE: &str = "https://zapfast.rocks/themes/";
 
-/// The interface language menu.
+/// The interface font menu (System, Inter, or a local `.ttf`/`.otf` file).
 fn font_picker(ui: &mut egui::Ui, app: &mut App) {
     use crate::settings::FontChoice;
     let palette = app.palette;
     let selected = app.settings.font;
+    let custom = app.settings.custom_font.clone();
     // "Inter" is a name; "System" is a word.
-    let label = |choice: FontChoice| match choice {
+    let choice_label = |choice: FontChoice| match choice {
         FontChoice::System => crate::i18n::gettext(app.locale, "System").into_owned(),
         FontChoice::Inter => choice.label().to_owned(),
     };
-    let response = egui::ComboBox::from_id_salt("interface_font")
-        .selected_text(label(selected))
-        .width(200.0_f32.min(ui.available_width()))
-        .show_ui(ui, |ui| {
-            for choice in FontChoice::ALL {
-                if theme_option(ui, &palette, &label(choice), selected == choice) {
-                    app.actions.push(Action::SetFont(choice));
+    let selected_label = match custom.as_deref() {
+        Some(path) => theme::custom_font_label(path),
+        None => choice_label(selected),
+    };
+    let local_fonts = theme::list_local_fonts(&app.dirs.config);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let response = egui::ComboBox::from_id_salt("interface_font")
+            .selected_text(&selected_label)
+            .width(200.0_f32.min(ui.available_width()))
+            .show_ui(ui, |ui| {
+                for choice in FontChoice::ALL {
+                    if theme_option(
+                        ui,
+                        &palette,
+                        &choice_label(choice),
+                        custom.is_none() && selected == choice,
+                    ) {
+                        app.actions.push(Action::SetFont(choice));
+                    }
                 }
-            }
-        });
-    theme::reveal_focus(&response.response);
+                let has_app_fonts = local_fonts.iter().any(|f| f.from_app_folder);
+                let has_sys_fonts = local_fonts.iter().any(|f| !f.from_app_folder);
+                if has_app_fonts {
+                    ui.separator();
+                    for font in local_fonts.iter().filter(|f| f.from_app_folder) {
+                        let is_selected = custom.as_deref() == Some(font.path.as_str());
+                        if theme_option(ui, &palette, &font.label, is_selected) {
+                            app.actions
+                                .push(Action::SetCustomFont(Some(font.path.clone())));
+                        }
+                    }
+                }
+                if has_sys_fonts {
+                    ui.separator();
+                    for font in local_fonts.iter().filter(|f| !f.from_app_folder) {
+                        let is_selected = custom.as_deref() == Some(font.path.as_str());
+                        if theme_option(ui, &palette, &font.label, is_selected) {
+                            app.actions
+                                .push(Action::SetCustomFont(Some(font.path.clone())));
+                        }
+                    }
+                }
+            });
+        theme::reveal_focus(&response.response);
+        if theme::soft_button(
+            ui,
+            &palette,
+            Some(Icon::ExternalLink),
+            "Open fonts folder",
+            false,
+        )
+        .clicked()
+        {
+            app.actions.push(Action::OpenFontsFolder);
+        }
+    });
 }
 
 fn language_picker(ui: &mut egui::Ui, app: &mut App) {

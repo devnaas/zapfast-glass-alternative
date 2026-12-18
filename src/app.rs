@@ -2916,6 +2916,7 @@ impl App {
         // bodies paint their own over placeholders, which it leaves alone.
         ctx.add_plugin(crate::emoji::plugin());
         crate::theme::set_font(ctx, self.settings.font);
+        crate::theme::set_custom_font(ctx, self.settings.custom_font.as_deref());
         crate::theme::install(ctx);
         // Zoom stays in the settings, so egui must not change it behind the
         // app's back: the shortcuts below go through `Action::ZoomBy`.
@@ -10516,9 +10517,24 @@ impl App {
             }
             Action::SetFont(choice) => {
                 self.settings.font = choice;
+                self.settings.custom_font = None;
                 self.mark_settings_dirty();
                 crate::theme::set_font(ctx, choice);
                 ctx.request_repaint();
+            }
+            Action::SetCustomFont(path) => {
+                self.settings.custom_font = path.clone();
+                self.mark_settings_dirty();
+                crate::theme::set_custom_font(ctx, path.as_deref());
+                ctx.request_repaint();
+            }
+            Action::OpenFontsFolder => {
+                let directory = self.dirs.config.join("fonts");
+                std::thread::spawn(move || {
+                    if std::fs::create_dir_all(&directory).is_ok() {
+                        let _ = open::that(directory);
+                    }
+                });
             }
             Action::SetCustomTitlebar(custom) => {
                 if self.settings.custom_titlebar != custom {

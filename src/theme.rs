@@ -882,16 +882,160 @@ pub fn apply(ctx: &egui::Context, palette: &Palette) {
 /// platform's font (Settings, Appearance, Font).
 static INTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Optional path to a user-selected local `.ttf`/`.otf` font file.
+static CUSTOM_FONT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 /// Whether the interface is always drawn in Inter, the glass look's face.
-pub const GLASS_TYPEFACE: bool = true;
+pub const GLASS_TYPEFACE: bool = false;
+
+/// A local `.ttf`/`.otf` font discovered on this computer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalFont {
+    pub label: String,
+    pub path: String,
+    pub from_app_folder: bool,
+}
 
 /// Chooses the interface's typeface and installs it. Call it before
 /// [`install`] with the saved choice, and again when the choice changes.
 pub fn set_font(ctx: &egui::Context, font: crate::settings::FontChoice) {
     let inter = font == crate::settings::FontChoice::Inter;
-    if INTER.swap(inter, std::sync::atomic::Ordering::AcqRel) != inter {
+    let inter_changed = INTER.swap(inter, std::sync::atomic::Ordering::AcqRel) != inter;
+    let custom_cleared = {
+        let mut guard = CUSTOM_FONT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.take().is_some()
+    };
+    if inter_changed || custom_cleared {
         install_fonts(ctx);
     }
+}
+
+/// Chooses a local `.ttf`/`.otf` font file (or `None` to return to [`set_font`]).
+pub fn set_custom_font(ctx: &egui::Context, path: Option<&str>) {
+    let next = path.map(str::to_owned);
+    let changed = {
+        let mut guard = CUSTOM_FONT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *guard != next {
+            *guard = next;
+            true
+        } else {
+            false
+        }
+    };
+    if changed {
+        install_fonts(ctx);
+    }
+}
+
+/// Lists local `.ttf`/`.otf` fonts from the app's `fonts/` folder and the
+/// operating system's font directories, cached briefly so UI frames stay fast.
+pub fn list_local_fonts(config_dir: &std::path::Path) -> Vec<LocalFont> {
+    static CACHE: std::sync::Mutex<Option<(std::time::Instant, Vec<LocalFont>)>> =
+        std::sync::Mutex::new(None);
+    let mut guard = CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((at, list)) = guard.as_ref()
+        && at.elapsed() < std::time::Duration::from_secs(5)
+    {
+        return list.clone();
+    }
+    let list = scan_local_fonts(config_dir);
+    *guard = Some((std::time::Instant::now(), list.clone()));
+    list
+}
+
+fn scan_local_fonts(config_dir: &std::path::Path) -> Vec<LocalFont> {
+    let mut app_fonts = Vec::new();
+    collect_fonts_in_dir(&config_dir.join("fonts"), true, &mut app_fonts);
+    app_fonts.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
+
+    let mut sys_fonts = Vec::new();
+    for dir in system_font_dirs() {
+        collect_fonts_in_dir(&dir, false, &mut sys_fonts);
+    }
+    sys_fonts.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
+    sys_fonts.dedup_by(|a, b| a.path.eq_ignore_ascii_case(&b.path));
+
+    app_fonts.extend(sys_fonts);
+    app_fonts
+}
+
+fn collect_fonts_in_dir(dir: &std::path::Path, from_app_folder: bool, out: &mut Vec<LocalFont>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            continue;
+        };
+        if !ext.eq_ignore_ascii_case("ttf") && !ext.eq_ignore_ascii_case("otf") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let path_str = path.to_string_lossy().into_owned();
+        out.push(LocalFont {
+            label: stem.to_owned(),
+            path: path_str,
+            from_app_folder,
+        });
+    }
+}
+
+fn system_font_dirs() -> Vec<std::path::PathBuf> {
+    let mut dirs = Vec::new();
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            dirs.push(
+                std::path::PathBuf::from(local)
+                    .join("Microsoft")
+                    .join("Windows")
+                    .join("Fonts"),
+            );
+        }
+        let windir = std::env::var_os("WINDIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+        dirs.push(windir.join("Fonts"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            dirs.push(std::path::PathBuf::from(home).join("Library/Fonts"));
+        }
+        dirs.push(std::path::PathBuf::from("/Library/Fonts"));
+        dirs.push(std::path::PathBuf::from("/System/Library/Fonts"));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            dirs.push(std::path::PathBuf::from(&home).join(".local/share/fonts"));
+            dirs.push(std::path::PathBuf::from(home).join(".fonts"));
+        }
+        dirs.push(std::path::PathBuf::from("/usr/local/share/fonts"));
+        dirs.push(std::path::PathBuf::from("/usr/share/fonts"));
+    }
+    dirs
+}
+
+/// Display name for a saved custom font path.
+pub fn custom_font_label(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(path)
+        .to_owned()
 }
 
 /// Whether Inter is the chosen typeface.
@@ -903,8 +1047,6 @@ pub fn inter_chosen() -> bool {
 /// The typeface the interface is asked to draw with: the setting's, and
 /// always Inter in tests, so layouts do not depend on the machine.
 fn primary_font() -> fastframe_fonts::Primary {
-    // WhatsApp Glass is drawn in the bundled Inter on every machine: its
-    // glass, spacing and weights are tuned to it (Settings hides the choice).
     if GLASS_TYPEFACE || cfg!(test) || INTER.load(std::sync::atomic::Ordering::Acquire) {
         fastframe_fonts::Primary::Inter
     } else {
@@ -921,10 +1063,63 @@ fn install_fonts(ctx: &egui::Context) {
     let mut fonts = fastframe_fonts::FontSetup::default()
         .primary(primary)
         .definitions();
+    if !cfg!(test) {
+        let custom_path = CUSTOM_FONT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(path) = custom_path {
+            apply_custom_font(&mut fonts, &path);
+        }
+    }
     add_tabular(&mut fonts);
     text_rendering().apply_to(&mut fonts);
     ctx.set_fonts(fonts);
     crate::markup::fonts_changed(ctx);
+}
+
+/// Prepends a local `.ttf`/`.otf` file to the interface font families while
+/// keeping all fallback fonts (icons, emoji, non-Latin scripts) behind it.
+fn apply_custom_font(fonts: &mut egui::FontDefinitions, path: &str) {
+    let Ok(bytes) = std::fs::read(path) else {
+        log::warn!("could not read custom font at {path}");
+        return;
+    };
+    if bytes.len() < 4 {
+        return;
+    }
+    let magic = &bytes[..4];
+    let valid_sfnt = matches!(
+        magic,
+        [0x00, 0x01, 0x00, 0x00] | b"OTTO" | b"true" | b"typ1"
+    );
+    if !valid_sfnt {
+        log::warn!("ignoring unsupported custom font format at {path}");
+        return;
+    }
+
+    use fastframe_fonts::Weight;
+    let base_name = "zapfast-custom-font".to_owned();
+    fonts
+        .font_data
+        .insert(base_name.clone(), std::sync::Arc::new(egui::FontData::from_owned(bytes.clone())));
+    fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default()
+        .insert(0, base_name);
+
+    for weight in Weight::ALL {
+        let name = format!("zapfast-custom-{}", weight.name());
+        let mut data = egui::FontData::from_owned(bytes.clone());
+        data.tweak.coords = egui::epaint::text::VariationCoords::new([(b"wght", weight.value())]);
+        fonts.font_data.insert(name.clone(), std::sync::Arc::new(data));
+        fonts
+            .families
+            .entry(weight.family())
+            .or_default()
+            .insert(0, name);
+    }
 }
 
 /// Registers Inter at each weight as the [`tabular`] families, each falling

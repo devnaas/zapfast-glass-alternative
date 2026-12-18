@@ -429,6 +429,9 @@ pub struct Settings {
     pub(crate) messages_theme: bool,
     /// The interface's typeface.
     pub font: FontChoice,
+    /// Path to a local `.ttf`/`.otf` font file, overriding [`Self::font`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_font: Option<String>,
     /// Windows and Linux: draw ZapFast's own title bar and window buttons
     /// instead of the desktop's. Off by default: on some Intel graphics
     /// drivers a frameless window shows a black band at the top and its
@@ -568,6 +571,7 @@ impl Default for Settings {
             theme: ThemeChoice::System,
             messages_theme: false,
             font: FontChoice::System,
+            custom_font: None,
             custom_titlebar: false,
             interface_language: None,
             custom_theme: None,
